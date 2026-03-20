@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import urllib.error
+import asyncio
 import urllib.request
 from dataclasses import dataclass
 from typing import Dict, List, Tuple
@@ -36,7 +37,6 @@ class TranslationResult:
 
 class TranslationService:
     def __init__(self) -> None:
-        self.google = GoogleTranslator()
         self.sarvam_url = os.getenv("SARVAM_TRANSLATE_URL", "https://api.sarvam.ai/translate")
         self.sarvam_api_key = os.getenv("SARVAM_API_KEY", "").strip()
         self.sarvam_timeout = float(os.getenv("SARVAM_TIMEOUT_SECONDS", "20"))
@@ -46,7 +46,11 @@ class TranslationService:
             return "unknown", "Unknown"
 
         try:
-            detected = self.google.detect(text)
+            # googletrans uses async HTTP under the hood; avoid reusing the same
+            # client/session across multiple `asyncio.run()` invocations (can cause
+            # "Event loop is closed" when the previous loop is torn down).
+            google = GoogleTranslator()
+            detected = asyncio.run(google.detect(text))
             code = (detected.lang or "unknown").lower()
             return code, get_language_name_from_code(code)
         except Exception:
@@ -131,7 +135,9 @@ class TranslationService:
     def _translate_google(self, text: str, source_code: str, target_code: str) -> str:
         try:
             source = source_code if source_code != "unknown" else "auto"
-            translated = self.google.translate(text, src=source, dest=target_code)
+            # Avoid session reuse across `asyncio.run()` calls.
+            google = GoogleTranslator()
+            translated = asyncio.run(google.translate(text, src=source, dest=target_code))
             return translated.text
         except Exception as exc:
             raise TranslationError(f"Google translation failed: {exc}") from exc

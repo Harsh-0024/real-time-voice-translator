@@ -29,6 +29,8 @@ class TranslatorUI:
         self.root.minsize(1080, 700)
         self.root.configure(bg="#0b1220")
         self.root.protocol("WM_DELETE_WINDOW", self._handle_close)
+        self.root.bind("<Control-Return>", self._on_start_shortcut)
+        self.root.bind("<Escape>", self._on_stop_shortcut)
 
         self._queue: Optional[Queue] = None
         self._option_lock = threading.Lock()
@@ -47,6 +49,48 @@ class TranslatorUI:
 
         self._build_styles()
         self._build_layout(language_names, source_language_options, engine_options)
+
+    def _on_start_shortcut(self, _event: object) -> str:
+        self._on_start_clicked()
+        return "break"
+
+    def _on_stop_shortcut(self, _event: object) -> str:
+        self._on_stop_clicked()
+        return "break"
+
+    def _on_start_clicked(self) -> None:
+        # Immediate visual feedback for demos; worker thread will emit authoritative status.
+        # Lock controls immediately to prevent accidental double-starts before worker emits state.
+        try:
+            self._set_running(True)
+            self._clear_history()
+        except Exception:
+            # Keyboard shortcuts could fire before full layout is constructed.
+            pass
+        self._clear_text_widget(getattr(self, "_original_text_widget", None))
+        self._clear_text_widget(getattr(self, "_translated_text_widget", None))
+        if hasattr(self, "detected_label"):
+            self.detected_label.config(text="Detected: -")
+        if hasattr(self, "speaking_label"):
+            self.speaking_label.config(text="Now speaking: -")
+        self.on_start()
+
+    def _on_stop_clicked(self) -> None:
+        # Quick feedback; actual status will be updated from worker thread.
+        try:
+            self._set_status("Stopping...", "processing")
+        except Exception:
+            pass
+        # Keep controls locked while stopping to avoid accidental re-starts mid-shutdown.
+        try:
+            self.start_button.configure(state="disabled")
+            self.stop_button.configure(state="disabled")
+            self.source_combo.configure(state="disabled")
+            self.target_combo.configure(state="disabled")
+            self.engine_combo.configure(state="disabled")
+        except Exception:
+            pass
+        self.on_stop()
 
     def attach_queue(self, queue_obj: Queue) -> None:
         self._queue = queue_obj
@@ -102,6 +146,18 @@ class TranslatorUI:
         style.map("Stop.TButton", background=[("active", "#f43f5e"), ("disabled", "#334155")])
 
         style.configure(
+            "Ghost.TButton",
+            font=("Segoe UI", 10, "bold"),
+            padding=(10, 7),
+            foreground="#e2e8f0",
+            background="#334155",
+        )
+        style.map(
+            "Ghost.TButton",
+            background=[("active", "#475569"), ("disabled", "#334155")],
+        )
+
+        style.configure(
             "Modern.TCombobox",
             fieldbackground="#0f172a",
             foreground="#e2e8f0",
@@ -124,6 +180,25 @@ class TranslatorUI:
         self.root.option_add("*TCombobox*Listbox.selectBackground", "#1d4ed8")
         self.root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
 
+        style.configure(
+            "StatusProgressListening.Horizontal.TProgressbar",
+            troughcolor="#0f172a",
+            background="#1db954",
+            thickness=8,
+        )
+        style.configure(
+            "StatusProgressProcessing.Horizontal.TProgressbar",
+            troughcolor="#0f172a",
+            background="#2e86de",
+            thickness=8,
+        )
+        style.configure(
+            "StatusProgressError.Horizontal.TProgressbar",
+            troughcolor="#0f172a",
+            background="#e74c3c",
+            thickness=8,
+        )
+
     def _build_layout(
         self, language_names: list[str], source_language_options: list[str], engine_options: list[str]
     ) -> None:
@@ -142,7 +217,7 @@ class TranslatorUI:
         )
         ttk.Label(
             heading_frame,
-            text="Speak naturally for up to ~20 seconds. The app detects, translates, and speaks instantly.",
+            text="Speak naturally for up to ~20 seconds. The app detects, translates, and speaks instantly. (Ctrl+Enter to start, Esc to stop)",
             style="SubTitle.TLabel",
         ).grid(row=1, column=0, sticky="w", pady=(4, 0))
 
@@ -172,6 +247,25 @@ class TranslatorUI:
             font=("Segoe UI", 9),
         )
         self.detected_label.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        self.progress = ttk.Progressbar(
+            status_frame,
+            mode="indeterminate",
+            length=180,
+            style="StatusProgressListening.Horizontal.TProgressbar",
+        )
+        self.progress.grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.progress.grid_remove()
+
+        self.speaking_label = tk.Label(
+            status_frame,
+            text="Now speaking: -",
+            bg="#0b1220",
+            fg="#e5e7eb",
+            font=("Segoe UI", 9),
+            anchor="w",
+        )
+        self.speaking_label.grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         control_frame = ttk.LabelFrame(
             container, text="Controls", style="Panel.TLabelframe", padding=(14, 12)
@@ -220,7 +314,7 @@ class TranslatorUI:
             control_frame,
             text="Start Listening",
             style="Action.TButton",
-            command=self.on_start,
+            command=self._on_start_clicked,
         )
         self.start_button.grid(row=1, column=4, sticky="ew", padx=(8, 8))
 
@@ -228,7 +322,7 @@ class TranslatorUI:
             control_frame,
             text="Stop",
             style="Stop.TButton",
-            command=self.on_stop,
+            command=self._on_stop_clicked,
             state="disabled",
         )
         self.stop_button.grid(row=1, column=5, sticky="ew")
@@ -249,7 +343,22 @@ class TranslatorUI:
         )
         history_panel.grid(row=3, column=0, sticky="nsew")
         history_panel.columnconfigure(0, weight=1)
-        history_panel.rowconfigure(0, weight=1)
+        history_panel.rowconfigure(1, weight=1)
+
+        history_toolbar = ttk.Frame(history_panel, style="Card.TFrame")
+        history_toolbar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        history_toolbar.columnconfigure(0, weight=1)
+        ttk.Label(
+            history_toolbar,
+            text="Latest translations appear here.",
+            style="SubTitle.TLabel",
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Button(
+            history_toolbar,
+            text="Clear History",
+            style="Ghost.TButton",
+            command=self._clear_history,
+        ).grid(row=0, column=1, sticky="e", padx=(12, 0))
 
         self.history_text = tk.Text(
             history_panel,
@@ -265,14 +374,18 @@ class TranslatorUI:
         )
         history_scroll = ttk.Scrollbar(history_panel, orient="vertical", command=self.history_text.yview)
         self.history_text.configure(yscrollcommand=history_scroll.set)
-        self.history_text.grid(row=0, column=0, sticky="nsew")
-        history_scroll.grid(row=0, column=1, sticky="ns")
+        self.history_text.grid(row=1, column=0, sticky="nsew")
+        history_scroll.grid(row=1, column=1, sticky="ns")
         self.history_text.configure(state="disabled")
 
     def _create_text_panel(self, parent: ttk.Frame, title: str) -> ttk.Frame:
         panel = ttk.LabelFrame(parent, text=title, style="Panel.TLabelframe", padding=10)
         panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(0, weight=1)
+        panel.rowconfigure(1, weight=1)
+
+        toolbar = ttk.Frame(panel, style="Card.TFrame")
+        toolbar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        toolbar.columnconfigure(0, weight=1)
 
         text_widget = tk.Text(
             panel,
@@ -285,10 +398,24 @@ class TranslatorUI:
             padx=10,
             pady=10,
         )
+
+        ttk.Button(
+            toolbar,
+            text="Copy",
+            style="Ghost.TButton",
+            command=lambda: self._copy_text_widget(text_widget),
+        ).grid(row=0, column=1, sticky="e")
+        ttk.Button(
+            toolbar,
+            text="Clear",
+            style="Ghost.TButton",
+            command=lambda: self._clear_text_widget(text_widget),
+        ).grid(row=0, column=2, sticky="e", padx=(8, 0))
+
         text_scroll = ttk.Scrollbar(panel, orient="vertical", command=text_widget.yview)
         text_widget.configure(yscrollcommand=text_scroll.set)
-        text_widget.grid(row=0, column=0, sticky="nsew")
-        text_scroll.grid(row=0, column=1, sticky="ns")
+        text_widget.grid(row=1, column=0, sticky="nsew")
+        text_scroll.grid(row=1, column=1, sticky="ns")
         text_widget.configure(state="disabled")
 
         if title == "Original Speech":
@@ -340,7 +467,13 @@ class TranslatorUI:
             return
 
         if event_type == "translated":
-            self._replace_text(self._translated_text_widget, str(event.get("text", "")))
+            translated_text = str(event.get("text", ""))
+            self._replace_text(self._translated_text_widget, translated_text)
+            if hasattr(self, "speaking_label"):
+                display_text = translated_text.strip()
+                if len(display_text) > 70:
+                    display_text = display_text[:67] + "..."
+                self.speaking_label.config(text=f"Now speaking: {display_text or '-'}")
             return
 
         if event_type == "history":
@@ -356,14 +489,39 @@ class TranslatorUI:
         if running:
             self.start_button.configure(state="disabled")
             self.stop_button.configure(state="normal")
+            self.source_combo.configure(state="disabled")
+            self.target_combo.configure(state="disabled")
+            self.engine_combo.configure(state="disabled")
         else:
             self.start_button.configure(state="normal")
             self.stop_button.configure(state="disabled")
+            self.source_combo.configure(state="readonly")
+            self.target_combo.configure(state="readonly")
+            self.engine_combo.configure(state="readonly")
 
     def _set_status(self, text: str, state: str) -> None:
+        state_norm = state.lower().strip()
         color, _ = get_status_color(state)
         self.status_dot.configure(bg=color)
         self.status_label.configure(text=f"Status: {text}")
+        if hasattr(self, "progress"):
+            if state_norm == "listening":
+                self.progress.configure(style="StatusProgressListening.Horizontal.TProgressbar")
+            elif state_norm == "processing":
+                self.progress.configure(style="StatusProgressProcessing.Horizontal.TProgressbar")
+            elif state_norm == "error":
+                self.progress.configure(style="StatusProgressError.Horizontal.TProgressbar")
+
+            if state_norm in ("listening", "processing"):
+                self.progress.grid()
+                self.progress.start(10)
+            else:
+                self.progress.stop()
+                self.progress.grid_remove()
+
+        if hasattr(self, "speaking_label"):
+            if state_norm in ("idle", "error"):
+                self.speaking_label.config(text="Now speaking: -")
 
     @staticmethod
     def _replace_text(widget: tk.Text, text: str) -> None:
@@ -378,7 +536,42 @@ class TranslatorUI:
         self.history_text.configure(state="normal")
         self.history_text.insert("end", f"{entry}\n\n")
         self.history_text.see("end")
+        # Keep history bounded so the UI remains snappy in demos.
+        max_history_lines = 120
+        try:
+            end_line = int(self.history_text.index("end-1c").split(".")[0])
+        except Exception:
+            end_line = 0
+        if end_line > max_history_lines:
+            self.history_text.delete("1.0", f"end-{max_history_lines}l")
         self.history_text.configure(state="disabled")
+
+    def _clear_history(self) -> None:
+        self.history_text.configure(state="normal")
+        self.history_text.delete("1.0", "end")
+        self.history_text.configure(state="disabled")
+
+    @staticmethod
+    def _copy_text_widget(widget: Optional[tk.Text]) -> None:
+        if widget is None:
+            return
+        prev_state = widget.cget("state")
+        # Ensure clipboard copy works even when the widget is disabled.
+        widget.configure(state="normal")
+        text = widget.get("1.0", "end-1c").strip()
+        widget.configure(state=prev_state)
+        if not text:
+            return
+        widget.clipboard_clear()
+        widget.clipboard_append(text)
+
+    @staticmethod
+    def _clear_text_widget(widget: Optional[tk.Text]) -> None:
+        if widget is None:
+            return
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.configure(state="disabled")
 
     def _handle_close(self) -> None:
         self.on_close()
